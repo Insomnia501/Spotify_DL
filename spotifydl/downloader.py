@@ -408,7 +408,10 @@ class YouTubeSource(MusicSource):
         js_runtimes = self._get_js_runtimes()
         extractor_options = self._get_extractor_options()
 
-        user_agent = os.getenv("SPOTIFYDL_YOUTUBE_USER_AGENT", "").strip()
+        user_agent = os.getenv(
+            "SPOTIFYDL_YOUTUBE_USER_AGENT",
+            "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
+        ).strip()
         headers = {"Accept-Language": "en-us,en;q=0.5"}
         if user_agent:
             headers["User-Agent"] = user_agent

@@ -11,7 +11,7 @@ setup(
     install_requires=[
         "requests>=2.31.0",
         "spotipy>=2.23.0",
-        "yt-dlp[default]>=2025.5.22",
+        "yt-dlp[default]>=2026.11.23",
         "bgutil-ytdlp-pot-provider>=1.3.1,<2",
         "click>=8.1.7",
         "python-dotenv>=1.0.0",

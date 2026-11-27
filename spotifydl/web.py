@@ -1,7 +1,9 @@
+import logging
 import os
 import re
 import requests as http_requests
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -22,6 +24,7 @@ from pydantic import BaseModel
 from .downloader import SpotifyDownloader, get_youtube_health
 from .recommendations import RecommendationStore, create_router
 
+logger = logging.getLogger(__name__)
 load_dotenv()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +42,18 @@ FORMAT = os.getenv("SPOTIFYDL_WEB_FORMAT", "mp3")
 QUALITY = os.getenv("SPOTIFYDL_WEB_QUALITY", "320k")
 COOKIES_FILE = os.getenv("SPOTIFYDL_COOKIES_FILE")
 POT_PROVIDER_URL = os.getenv("SPOTIFYDL_POT_PROVIDER_URL", "").rstrip("/")
+COOKIE_REFRESH_SCRIPT = os.getenv(
+    "SPOTIFYDL_COOKIE_REFRESH_SCRIPT",
+    "/opt/Spotify_DL/scripts/refresh_youtube_cookies.sh",
+).strip()
+COOKIE_REFRESH_TIMEOUT_SECONDS = max(
+    10,
+    int(os.getenv("SPOTIFYDL_COOKIE_REFRESH_TIMEOUT_SECONDS", "120")),
+)
+YOUTUBE_USER_AGENT = os.getenv(
+    "SPOTIFYDL_YOUTUBE_USER_AGENT",
+    "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
+).strip()
 CACHE_ENABLED = os.getenv("SPOTIFYDL_CACHE_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
 CACHE_TTL_SECONDS = int(os.getenv("SPOTIFYDL_CACHE_TTL_SECONDS", str(30 * 24 * 60 * 60)))
 RATE_LIMIT_TRACKS = int(os.getenv("SPOTIFYDL_WEB_RATE_LIMIT_TRACKS", "20"))
@@ -297,6 +312,20 @@ def _run_task(task_id: str, task_dir: Path):
         return
 
     _set_task_fields(task_id, status="running")
+    try:
+        _refresh_youtube_cookies()
+    except Exception as exc:
+        message = str(exc)
+        with task_lock:
+            task = tasks.get(task_id)
+            if task:
+                for item in task["items"]:
+                    item["status"] = "failed"
+                    item["error"] = message
+                task["failed"] = task["total"]
+                task["updated_at"] = time.time()
+        logger.error("下载任务开始前刷新 YouTube Cookie 失败: %s", message)
+        return
     downloader = SpotifyDownloader(client_id, client_secret)
 
     with task_lock:
@@ -345,6 +374,32 @@ def _run_task(task_id: str, task_dir: Path):
             task["updated_at"] = time.time()
 
 
+def _refresh_youtube_cookies() -> None:
+    """Refresh the production YouTube cookie file before a download task.
+
+    The refresh script atomically preserves the previous target when extraction
+    fails or the Firefox profile no longer has a complete YouTube login.
+    """
+    if SOURCE not in {"youtubemusic", "auto"} or not COOKIE_REFRESH_SCRIPT:
+        return
+    script = Path(COOKIE_REFRESH_SCRIPT).expanduser()
+    if not script.is_file() or not os.access(script, os.X_OK):
+        raise RuntimeError(f"YouTube Cookie 刷新脚本不可执行: {script}")
+    try:
+        result = subprocess.run(
+            [str(script)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=COOKIE_REFRESH_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("刷新 YouTube Cookie 超时，已停止本次下载") from exc
+    if result.returncode != 0:
+        detail = (result.stdout + "\n" + result.stderr).strip().splitlines()
+        safe_detail = detail[-1] if detail else f"exit={result.returncode}"
+        raise RuntimeError(f"刷新 YouTube Cookie 失败，已停止本次下载: {safe_detail}")
+    logger.info("下载任务开始前已刷新 YouTube Cookie: %s", str(COOKIES_FILE or "未配置"))
 def _cleanup_old_tasks():
     now = time.time()
     expired = []
@@ -377,6 +432,14 @@ def index():
     template = templates.get_template("index.html")
     return HTMLResponse(
         template.render(max_links=MAX_LINKS, password_required=bool(WEB_PASSWORD))
+    )
+
+
+@app.get("/5cd472e9274c035ab3e48f9072910656.txt", include_in_schema=False)
+def wechat_verification_file():
+    return Response(
+        content="6e685c80d783c714a82fb3aa084ad1cea467316c",
+        media_type="text/plain",
     )
 
 
